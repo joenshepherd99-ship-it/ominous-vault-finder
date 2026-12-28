@@ -11,13 +11,10 @@ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.block.VaultBlock;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity;
-import net.minecraft.world.level.block.entity.VaultBlockEntity;
+import net.minecraft.world.level.block.VaultBlock;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.shapes.Shapes;
 
@@ -68,7 +65,7 @@ public final class OminousVaultFinder implements ClientModInitializer {
                 return;
             }
 
-            if (client.level.getGameTime() - lastScanTick >= 10) {
+            if (client.level.getGameTime() - lastScanTick >= 20) {
                 lastScanTick = client.level.getGameTime();
                 scan(client);
             }
@@ -82,21 +79,23 @@ public final class OminousVaultFinder implements ClientModInitializer {
                 return;
             }
 
+            var camera = context.levelState().cameraRenderState.pos;
             PoseStack poseStack = context.poseStack();
 
             for (BlockPos pos : VAULTS) {
+
                 poseStack.pushPose();
 
                 poseStack.translate(
-                        pos.getX(),
-                        pos.getY(),
-                        pos.getZ()
+                        pos.getX() - camera.x,
+                        pos.getY() - camera.y,
+                        pos.getZ() - camera.z
                 );
 
                 context.submitNodeCollector().submitShapeOutline(
                         poseStack,
                         Shapes.block(),
-                        RenderType.lines(),
+                        RenderTypes.lines(),
                         0xFFFF2020,
                         2.0F,
                         true
@@ -112,9 +111,7 @@ public final class OminousVaultFinder implements ClientModInitializer {
         VAULTS.clear();
 
         var level = client.level;
-        var player = client.player;
-
-        BlockPos origin = player.blockPosition();
+        BlockPos origin = client.player.blockPosition();
 
         int minChunkX = (origin.getX() - SCAN_RADIUS) >> 4;
         int maxChunkX = (origin.getX() + SCAN_RADIUS) >> 4;
@@ -124,44 +121,51 @@ public final class OminousVaultFinder implements ClientModInitializer {
         Set<BlockPos> trialSpawners = new HashSet<>();
         Set<BlockPos> ominousVaults = new HashSet<>();
 
+        int minY = Math.max(level.getMinY(), origin.getY() - SCAN_VERTICAL);
+        int maxY = Math.min(level.getMaxY() - 1, origin.getY() + SCAN_VERTICAL);
+
         for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
             for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; chunkZ++) {
 
-                // Only inspect chunks already loaded by the client.
+                // Never load or generate a chunk.
                 LevelChunk chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
 
                 if (chunk == null) {
                     continue;
                 }
 
-                for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
+                int startX = chunkX << 4;
+                int startZ = chunkZ << 4;
 
-                    BlockPos pos = blockEntity.getBlockPos();
+                for (int x = startX; x < startX + 16; x++) {
+                    for (int z = startZ; z < startZ + 16; z++) {
 
-                    if (Math.abs(pos.getX() - origin.getX()) > SCAN_RADIUS
-                            || Math.abs(pos.getZ() - origin.getZ()) > SCAN_RADIUS
-                            || Math.abs(pos.getY() - origin.getY()) > SCAN_VERTICAL) {
-                        continue;
-                    }
+                        if (Math.abs(x - origin.getX()) > SCAN_RADIUS
+                                || Math.abs(z - origin.getZ()) > SCAN_RADIUS) {
+                            continue;
+                        }
 
-                    if (blockEntity instanceof TrialSpawnerBlockEntity) {
-                        trialSpawners.add(pos.immutable());
-                    }
+                        for (int y = minY; y <= maxY; y++) {
 
-                    if (blockEntity instanceof VaultBlockEntity) {
-                        if (level.getBlockState(pos).is(Blocks.VAULT)
-                                && level.getBlockState(pos).getValue(VaultBlock.OMINOUS)) {
-                            ominousVaults.add(pos.immutable());
+                            BlockPos pos = new BlockPos(x, y, z);
+                            var state = level.getBlockState(pos);
+
+                            if (state.is(Blocks.TRIAL_SPAWNER)) {
+                                trialSpawners.add(pos.immutable());
+                            }
+
+                            if (state.is(Blocks.VAULT)
+                                    && state.getValue(VaultBlock.OMINOUS)) {
+                                ominousVaults.add(pos.immutable());
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Only highlight vaults if a Trial Spawner is nearby.
-        boolean insideTrialChamber = !trialSpawners.isEmpty();
-
-        if (insideTrialChamber) {
+        // Nearby Trial Spawners are used as the Trial Chamber indicator.
+        if (!trialSpawners.isEmpty()) {
             VAULTS.addAll(ominousVaults);
         }
     }
