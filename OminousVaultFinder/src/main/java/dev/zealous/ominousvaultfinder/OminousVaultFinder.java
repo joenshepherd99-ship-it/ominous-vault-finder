@@ -1,31 +1,36 @@
+
 package dev.zealous.ominousvaultfinder;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexConsumer;
+
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
-import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.block.VaultBlock;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.levelgen.structure.BuiltinStructures;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity;
+import net.minecraft.world.level.block.entity.VaultBlockEntity;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.shapes.Shapes;
+
 import org.lwjgl.glfw.GLFW;
 
 import java.util.HashSet;
 import java.util.Set;
 
 public final class OminousVaultFinder implements ClientModInitializer {
+
     private static final int SCAN_RADIUS = 48;
     private static final int SCAN_VERTICAL = 32;
+
     private static final Set<BlockPos> VAULTS = new HashSet<>();
 
     private static KeyMapping toggleKey;
@@ -34,20 +39,26 @@ public final class OminousVaultFinder implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        toggleKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
-                "key.ominous_vault_finder.toggle",
-                GLFW.GLFW_KEY_H,
-                KeyMapping.Category.MISC
-        ));
+
+        toggleKey = KeyMappingHelper.registerKeyMapping(
+                new KeyMapping(
+                        "key.ominous_vault_finder.toggle",
+                        InputConstants.Type.KEYSYM,
+                        GLFW.GLFW_KEY_H,
+                        KeyMapping.Category.MISC
+                )
+        );
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+
             while (toggleKey.consumeClick()) {
                 enabled = !enabled;
+
                 if (client.player != null) {
-                    client.player.displayClientMessage(
+                    client.player.sendSystemMessage(
                             net.minecraft.network.chat.Component.literal(
                                     "Ominous Vault Finder: " + (enabled ? "ON" : "OFF")
-                            ), true
+                            )
                     );
                 }
             }
@@ -57,68 +68,101 @@ public final class OminousVaultFinder implements ClientModInitializer {
                 return;
             }
 
-            // Throttle scanning; only inspect chunks already present in the client world.
             if (client.level.getGameTime() - lastScanTick >= 10) {
                 lastScanTick = client.level.getGameTime();
                 scan(client);
             }
         });
 
-        WorldRenderEvents.LAST.register(context -> render(context.matrixStack(), context.consumers(),
-                context.camera().position()));
+        LevelRenderEvents.COLLECT_SUBMITS.register(context -> {
+
+            Minecraft client = Minecraft.getInstance();
+
+            if (!enabled || client.level == null || client.player == null) {
+                return;
+            }
+
+            PoseStack poseStack = context.poseStack();
+
+            for (BlockPos pos : VAULTS) {
+                poseStack.pushPose();
+
+                poseStack.translate(
+                        pos.getX(),
+                        pos.getY(),
+                        pos.getZ()
+                );
+
+                context.submitNodeCollector().submitShapeOutline(
+                        poseStack,
+                        Shapes.block(),
+                        RenderType.lines(),
+                        0xFFFF2020,
+                        2.0F,
+                        true
+                );
+
+                poseStack.popPose();
+            }
+        });
     }
 
     private static void scan(Minecraft client) {
+
         VAULTS.clear();
+
         var level = client.level;
         var player = client.player;
+
         BlockPos origin = player.blockPosition();
 
-        // The player must be inside a Trial Chambers structure piece.
-        // This deliberately prevents scanning/showing vaults from nearby caves or structures.
-        boolean insideTrialChamber = level.structureManager()
-                .getStructureWithPieceAt(origin, BuiltinStructures.TRIAL_CHAMBERS).isValid();
+        int minChunkX = (origin.getX() - SCAN_RADIUS) >> 4;
+        int maxChunkX = (origin.getX() + SCAN_RADIUS) >> 4;
+        int minChunkZ = (origin.getZ() - SCAN_RADIUS) >> 4;
+        int maxChunkZ = (origin.getZ() + SCAN_RADIUS) >> 4;
 
-        if (!insideTrialChamber) return;
+        Set<BlockPos> trialSpawners = new HashSet<>();
+        Set<BlockPos> ominousVaults = new HashSet<>();
 
-        int minX = origin.getX() - SCAN_RADIUS;
-        int maxX = origin.getX() + SCAN_RADIUS;
-        int minY = Math.max(level.getMinY(), origin.getY() - SCAN_VERTICAL);
-        int maxY = Math.min(level.getMaxY(), origin.getY() + SCAN_VERTICAL);
-        int minZ = origin.getZ() - SCAN_RADIUS;
-        int maxZ = origin.getZ() + SCAN_RADIUS;
+        for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
+            for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; chunkZ++) {
 
-        for (int x = minX; x <= maxX; x++) {
-            for (int z = minZ; z <= maxZ; z++) {
-                // Do not request or generate chunks. Skip anything not already loaded.
-                if (!level.hasChunkAt(new BlockPos(x, origin.getY(), z))) continue;
+                // Only inspect chunks already loaded by the client.
+                LevelChunk chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
 
-                for (int y = minY; y <= maxY; y++) {
-                    BlockPos pos = new BlockPos(x, y, z);
-                    BlockState state = level.getBlockState(pos);
-                    if (state.is(net.minecraft.world.level.block.Blocks.VAULT)
-                            && state.getValue(VaultBlock.OMINOUS)) {
-                        VAULTS.add(pos.immutable());
+                if (chunk == null) {
+                    continue;
+                }
+
+                for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
+
+                    BlockPos pos = blockEntity.getBlockPos();
+
+                    if (Math.abs(pos.getX() - origin.getX()) > SCAN_RADIUS
+                            || Math.abs(pos.getZ() - origin.getZ()) > SCAN_RADIUS
+                            || Math.abs(pos.getY() - origin.getY()) > SCAN_VERTICAL) {
+                        continue;
+                    }
+
+                    if (blockEntity instanceof TrialSpawnerBlockEntity) {
+                        trialSpawners.add(pos.immutable());
+                    }
+
+                    if (blockEntity instanceof VaultBlockEntity) {
+                        if (level.getBlockState(pos).is(Blocks.VAULT)
+                                && level.getBlockState(pos).getValue(VaultBlock.OMINOUS)) {
+                            ominousVaults.add(pos.immutable());
+                        }
                     }
                 }
             }
         }
-    }
 
-    private static void render(PoseStack poseStack, net.minecraft.client.renderer.MultiBufferSource buffers,
-                               Vec3 cameraPosition) {
-        Minecraft client = Minecraft.getInstance();
-        if (!enabled || client.level == null || client.player == null || VAULTS.isEmpty()) return;
+        // Only highlight vaults if a Trial Spawner is nearby.
+        boolean insideTrialChamber = !trialSpawners.isEmpty();
 
-        VertexConsumer lines = buffers.getBuffer(RenderType.lines());
-        poseStack.pushPose();
-        poseStack.translate(-cameraPosition.x, -cameraPosition.y, -cameraPosition.z);
-
-        for (BlockPos pos : VAULTS) {
-            AABB box = new AABB(pos).inflate(0.025);
-            LevelRenderer.renderLineBox(poseStack, lines, box, 1.0F, 0.12F, 0.08F, 1.0F);
+        if (insideTrialChamber) {
+            VAULTS.addAll(ominousVaults);
         }
-
-        poseStack.popPose();
     }
 }
