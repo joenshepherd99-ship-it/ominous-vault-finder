@@ -1,3 +1,4 @@
+
 name: Build Ominous Vault Finder
 
 on:
@@ -24,13 +25,10 @@ jobs:
         with:
           gradle-version: '9.5.1'
 
-      - name: Check project files
-        run: ls -la OminousVaultFinder
-
       - name: Build mod
         run: cd OminousVaultFinder && gradle build
 
-      - name: Upload mod JAR
+      - name: Upload JAR
         uses: actions/upload-artifact@v4
         with:
           name: OminousVaultFinder
