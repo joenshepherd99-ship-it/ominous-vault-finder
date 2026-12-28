@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "ominous_vault_finder",
+  "version": "${version}",
+  "name": "Ominous Vault Finder",
+  "description": "Highlights ominous vaults in the Trial Chamber you are currently exploring.",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.zealous.ominousvaultfinder.OminousVaultFinder"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.19.3",
+    "minecraft": "26.2",
+    "java": ">=25",
+    "fabric-api": ">=0.161.2"
+  }
+}
